@@ -23,15 +23,9 @@ data class GroupedConfigRead(
 
         // Remaining misc Properties fields are compared too,
         // excluding the keys already captured by the structured capacity/temperature groups.
-        val keysToIgnore = setOf(
-            "capacity", "temperature",
-            "shutdown_capacity", "cooldown_capacity", "resume_capacity", "pause_capacity", "capacity_mask",
-            "cooldown_temp", "resume_temp", "max_temp", "shutdown_temp"
-        )
-        
-        val thisKeys = current.stringPropertyNames().filter { it !in keysToIgnore }
-        val otherKeys = other.current.stringPropertyNames().filter { it !in keysToIgnore }
-        
+        val thisKeys = current.stringPropertyNames().filterNot(::isStructuredThresholdKey)
+        val otherKeys = other.current.stringPropertyNames().filterNot(::isStructuredThresholdKey)
+
         if (thisKeys.size != otherKeys.size) return false
         
         for (key in thisKeys) {
