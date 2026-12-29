@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Fixed lingering tasks after immediate resume and after a failed replacement.
+- Retry now keeps pending edits and checks them against the latest verified settings.
+- Shared battery readings between the Overview and active notification, with slower checks for indefinite pauses.
+- Added opt-in charge limit reminders and ACC battery statistics reset switches.
+
 ## 2026-08-12
 
 **New**

@@ -46,6 +46,12 @@ class CommandContractTest {
     }
 
     @Test
+    fun multiWordHookIsOneAssignment() = runBlocking {
+        Command.setConfig("run_cmd_on_pause", "am broadcast --user 0")
+        assertEquals(listOf("/dev/acca --set run_cmd_on_pause='am broadcast --user 0'"), captured)
+    }
+
+    @Test
     fun setConfig_batch_single_dash_set() = runBlocking {
         // The (property, vararg values) signature carries extra prop=val tokens in values,
         // yielding a single --set with space-separated assignments and no per-arg -- prefix.

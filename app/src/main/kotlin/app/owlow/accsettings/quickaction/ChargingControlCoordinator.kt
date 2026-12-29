@@ -2,6 +2,7 @@ package app.owlow.accsettings.quickaction
 
 import android.content.Context
 import android.os.SystemClock
+import app.owlow.accsettings.ChargeLimitReceiver
 import app.owlow.accsettings.acc.AccStatus
 import app.owlow.accsettings.acc.ChargingControlMode
 import app.owlow.accsettings.data.ForceStopChargingStore
@@ -172,6 +173,7 @@ class ChargingControlCoordinator(
             store = ForceStopChargingStore.from(context.applicationContext),
             serviceController = ServiceControllerImpl(context.applicationContext),
             bootTimestampMs = { System.currentTimeMillis() - SystemClock.elapsedRealtime() },
+            onTargetReached = { ChargeLimitReceiver.sendCompletion(context, it) }
         )
     }
 }

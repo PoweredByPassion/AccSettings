@@ -20,6 +20,12 @@ It provides a modern Compose-based interface for checking ACC status, editing co
 - Includes anchored inline feedback for important actions instead of forcing users to scroll to the top
 - Supports English and Simplified Chinese
 
+## Charge reminders and battery statistics
+
+In Configuration, open Automation and Hooks to enable a charge limit reminder. Grant notification permission if prompted, then apply the draft. The reminder uses ACC’s pause command on the main Android user profile. It checks the battery percentage before posting and also supports temporary percentage targets. A custom pause command disables this option so your command stays intact. A device that blocks ACC from sending Android broadcasts may miss regular limit reminders.
+
+Battery statistics shows the reset options exposed by the installed ACC version. Each enabled option clears Android battery usage history when the selected event occurs. The pause event also includes thermal pauses. Leave resets off to preserve usage history.
+
 ## Screens
 
 - `Overview`: ACC status, runtime facts, battery information, and charging-control quick actions

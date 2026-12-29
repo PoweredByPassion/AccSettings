@@ -125,7 +125,13 @@ object Command {
         val accPath = withContext(Dispatchers.IO) {
             requireAccExecutable { path -> execTest(path) }
         }
-        val assignments = args.chunked(2).joinToString(" ") { (prop, value) -> "$prop=$value" }
+        val assignments = args.chunked(2).joinToString(" ") { (prop, value) ->
+            require(prop.matches(Regex("[a-zA-Z_][a-zA-Z_0-9]*")))
+            // Keep a multi-word hook in one literal argument to ACC.
+            val literal = if (value.matches(Regex("[-a-zA-Z0-9_./:%]*"))) value
+                else "'" + value.replace("'", "'\\''") + "'"
+            "$prop=$literal"
+        }
         exec("$accPath --set $assignments")
     }
 
