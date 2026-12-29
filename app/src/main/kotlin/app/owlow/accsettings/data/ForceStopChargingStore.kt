@@ -34,22 +34,18 @@ class ForceStopChargingStore(
     )
 
     fun save(state: ForceStopState) {
-        prefs.edit()
-            .putBoolean(KEY_ACTIVE, state.active)
-            .apply()
-        if (state.active) {
-            prefs.edit()
-                .putString(KEY_MODE, state.mode.name)
-                .putString(KEY_CONDITION, state.condition)
-                .putLong(KEY_STARTED_AT, state.startedAt ?: 0L)
-                .apply()
-        } else {
-            prefs.edit()
-                .remove(KEY_MODE)
-                .remove(KEY_CONDITION)
-                .remove(KEY_STARTED_AT)
-                .apply()
-        }
+        prefs.edit().apply {
+            putBoolean(KEY_ACTIVE, state.active)
+            if (state.active) {
+                putString(KEY_MODE, state.mode.name)
+                putString(KEY_CONDITION, state.condition)
+                putLong(KEY_STARTED_AT, state.startedAt ?: 0L)
+            } else {
+                remove(KEY_MODE)
+                remove(KEY_CONDITION)
+                remove(KEY_STARTED_AT)
+            }
+        }.apply()
     }
 
     fun clear() = save(ForceStopState())

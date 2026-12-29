@@ -14,9 +14,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import app.owlow.accsettings.R
 import app.owlow.accsettings.QuickActionReceiver
-import app.owlow.accsettings.acc.AccStateManager
 import app.owlow.accsettings.acc.ChargingControlMode
-import app.owlow.accsettings.data.ForceStopChargingStore
 import app.owlow.accsettings.data.ForceStopState
 import app.owlow.accsettings.data.QuickActionConfigStore
 import kotlinx.coroutines.CoroutineScope
@@ -31,14 +29,14 @@ import kotlinx.coroutines.launch
 /**
  * Foreground service that hosts the live charging-control notification.
  *
- * A 3-second polling loop monitors ACC status and reconciles the active operation. When recovery
+ * A shared battery sample monitors ACC status and reconciles the active operation. When recovery
  * is detected (duration elapsed / capacity reached / charging resumed) the coordinator's
  * [ServiceController.stop] triggers [Context.stopService], which tears down the poll loop via
  * [onDestroy].
  *
  * Started via [ServiceControllerImpl.start] (called from [ChargingControlCoordinator.execute]).
  * Returns [START_STICKY] so the system recreates this service after a process kill mid-operation;
- * [onStartCommand] re-reads the [ForceStopChargingStore] and calls [stopSelf] if no operation is
+ * [onStartCommand] reads the restored coordinator state and calls [stopSelf] if no operation is
  * active.
  */
 class QuickActionService : Service() {
@@ -46,21 +44,19 @@ class QuickActionService : Service() {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var pollJob: Job? = null
 
-    private lateinit var store: ForceStopChargingStore
     private lateinit var coordinator: ChargingControlCoordinator
     private lateinit var notificationManager: NotificationManager
 
     override fun onCreate() {
         super.onCreate()
         val appCtx = applicationContext
-        store = ForceStopChargingStore.from(appCtx)
         coordinator = ChargingControlCoordinator.forContext(appCtx)
         notificationManager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val state = store.load()
+        val state = coordinator.state.value
         if (!state.active) {
             stopSelf()
             return START_STICKY
@@ -104,9 +100,8 @@ class QuickActionService : Service() {
         pollJob?.cancel()
         pollJob = scope.launch {
             while (isActive) {
-                val status = AccStateManager.refreshStatus()
+                val (status, reconciled) = coordinator.refresh()
                 val now = System.currentTimeMillis()
-                val reconciled = coordinator.reconcile(status, now)
 
                 if (!reconciled.active) {
                     // Recovery detected — the coordinator already triggered serviceController.stop(),
@@ -119,7 +114,7 @@ class QuickActionService : Service() {
                 val notification = buildNotification(reconciled, level, now)
                 notificationManager.notify(NOTIFICATION_ID, notification)
 
-                delay(POLL_INTERVAL_MS)
+                delay(if (reconciled.condition == null) 15_000L else POLL_INTERVAL_MS)
             }
         }
     }

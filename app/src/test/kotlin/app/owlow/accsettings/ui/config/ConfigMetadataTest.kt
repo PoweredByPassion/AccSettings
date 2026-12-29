@@ -1,5 +1,6 @@
 package app.owlow.accsettings.ui.config
 
+import app.owlow.accsettings.ChargeLimitReceiver
 import app.owlow.accsettings.R
 import app.owlow.accsettings.acc.CapacityConfig
 import app.owlow.accsettings.acc.ConfigGroupMode
@@ -11,6 +12,33 @@ import org.junit.Test
 import java.util.Properties
 
 class ConfigMetadataTest {
+    @Test
+    fun exposeOnlyAvailableResetsAndProtectCustomCommands() {
+        val fields = groupedConfig(properties = mapOf(
+            "reset_batt_stats_on_pause" to "true",
+            "reset_batt_stats_on_unplug" to "false",
+            "run_cmd_on_pause" to "my-script"
+        )).toConfigGroups().flatMap { it.fields }.associateBy { it.key }
+        assertEquals("true", fields.getValue("reset_batt_stats_on_pause").value)
+        assertEquals(ConfigFieldKind.TOGGLE, fields.getValue("reset_batt_stats_on_unplug").kind)
+        assertTrue("reset_batt_stats_on_plug" !in fields)
+        assertTrue(!fields.getValue(ChargeLimitReceiver.FIELD).enabled)
+        assertEquals("my-script", fields.getValue(ChargeLimitReceiver.KEY).value)
+    }
+
+    @Test
+    fun remindersRequireOptInAndTheActualPercentageTarget() {
+        val config = Properties().apply { setProperty("pause_capacity", "80") }
+        assertTrue(!ChargeLimitReceiver.shouldNotify(config, 0, 80))
+        config.setProperty(ChargeLimitReceiver.KEY, ChargeLimitReceiver.HOOK)
+        assertTrue(!ChargeLimitReceiver.shouldNotify(config, 0, 79))
+        assertTrue(ChargeLimitReceiver.shouldNotify(config, 0, 80))
+        assertTrue(!ChargeLimitReceiver.shouldNotify(config, 90, 80))
+        assertTrue(ChargeLimitReceiver.shouldNotify(config, 90, 90))
+        config.setProperty("pause_capacity", "4200")
+        assertTrue(!ChargeLimitReceiver.shouldNotify(config, 0, 100))
+    }
+
     @Test
     fun advancedFields_readCurrentAccPropertyNames() {
         val grouped = groupedConfig(

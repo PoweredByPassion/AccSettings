@@ -28,7 +28,64 @@ class ChargingControlCoordinatorTest {
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
 
-    // --- execute(Pause) ---
+    @Test
+    fun refreshSharesSamplesUntilAnActionOrManualRefresh() = runTest {
+        val repo = FakeOverviewRepository()
+        val coordinator = ChargingControlCoordinator(repo, testStore(), FakeServiceController())
+        coordinator.refresh()
+        coordinator.refresh()
+        assertEquals(1, repo.reads)
+        coordinator.refresh(force = true)
+        assertEquals(2, repo.reads)
+        coordinator.execute(QuickAction.Pause("30m"))
+        assertTrue(coordinator.refresh().task.active)
+        assertEquals(3, repo.reads)
+    }
+
+    @Test
+    fun onlyFreshReadingsCompleteATemporaryTargetOnce() = runTest {
+        val targets = mutableListOf<Int>()
+        val coordinator = ChargingControlCoordinator(
+            FakeOverviewRepository(), testStore(), FakeServiceController(), onTargetReached = { targets.add(it) }
+        )
+        val task = coordinator.execute(QuickAction.ChargeTo("85%"))
+        val status = AccStatus(
+            app.owlow.accsettings.acc.AccInstallState.UP_TO_DATE, null, true, true, false, true,
+            chargingInfo = ChargingInfo(level = "85.0")
+        )
+        val now = requireNotNull(task.startedAt) + 1000
+        assertTrue(coordinator.reconcile(status.copy(lastError = "offline"), now).active)
+        assertFalse(coordinator.reconcile(status, now).active)
+        coordinator.reconcile(status, now)
+        assertEquals(listOf(85), targets)
+    }
+
+    @Test
+    fun resumeNowDoesNotCreateAnOngoingTask() = runTest {
+        val service = FakeServiceController()
+        val store = testStore()
+        val coordinator = ChargingControlCoordinator(FakeOverviewRepository(), store, service)
+        assertFalse(coordinator.execute(QuickAction.ChargeTo(null)).active)
+        assertFalse(store.load().active)
+        assertFalse(service.startCalled)
+        coordinator.execute(QuickAction.Pause("30m"))
+        coordinator.execute(QuickAction.ChargeTo(null))
+        assertFalse(store.load().active)
+        assertTrue(service.stopCalled)
+    }
+
+    @Test
+    fun replacementFailureDoesNotReviveCancelledTask() = runTest {
+        val repo = FakeOverviewRepository()
+        val service = FakeServiceController()
+        val coordinator = ChargingControlCoordinator(repo, testStore(), service)
+        coordinator.execute(QuickAction.Pause("30m"))
+        repo.failEnable = true
+        assertTrue(runCatching { coordinator.execute(QuickAction.ChargeTo("85%")) }.isFailure)
+        assertFalse(coordinator.state.value.active)
+        assertTrue(service.stopCalled)
+    }
+
 
     @Test
     fun execute_pause_callsSetForceStopChargingAndPersists() = runTest {
@@ -357,6 +414,7 @@ class ChargingControlCoordinatorTest {
 
     private class FakeOverviewRepository : OverviewRepository {
         var failNext = false
+        var failEnable = false
         var failCancelNext = false
 
         var lastForceStopEnabled: Boolean? = null
@@ -366,7 +424,11 @@ class ChargingControlCoordinatorTest {
         var lastCancelledMode: ChargingControlMode? = null
         var lastDaemonEnabled: Boolean? = null
 
-        override suspend fun loadStatus(): AccStatus? = null
+        var reads = 0
+        override suspend fun loadStatus(): AccStatus? {
+            reads++
+            return null
+        }
 
         override suspend fun startService(): AccStatus? {
             if (failNext) throw RuntimeException("fail")
@@ -388,6 +450,7 @@ class ChargingControlCoordinatorTest {
 
         override suspend fun enableCharging(condition: String?): AccStatus? {
             if (failNext) throw RuntimeException("fail")
+            check(!failEnable)
             lastChargeToTarget = condition
             return null
         }

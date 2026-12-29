@@ -234,6 +234,7 @@ private fun FieldControl(
 
         ConfigFieldKind.TOGGLE -> {
             Switch(
+                enabled = field.enabled,
                 checked = field.value.equals("true", ignoreCase = true),
                 onCheckedChange = { checked -> onFieldChanged(field.key, checked.toString()) },
                 colors = SwitchDefaults.colors(

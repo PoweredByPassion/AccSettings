@@ -353,6 +353,32 @@ class ConfigDataStoreTest {
         assertFalse("No side effects expected after failed apply", effects.isNotEmpty())
     }
 
+    @Test
+    fun retryUsesVerifiedBaseAndOnlyRetriesUnappliedChanges() {
+        val original = groupedConfig()
+        var device = original
+        var attempts = 0
+        var restarts = 0
+        val store = ConfigDataStore("voltage", { device }, { request ->
+            assertTrue(device.isSameAs(request.base))
+            if (++attempts == 1) {
+                device = groupedConfig(capacity = request.target.currentCapacity!!)
+                ApplyGroupedPatchResult.Partial(listOf(PatchGroup.CAPACITY),
+                    mapOf(PatchGroup.CHARGING_CONTROL to "failed"), device)
+            } else {
+                assertEquals(setOf(PatchGroup.CHARGING_CONTROL), request.groups)
+                ApplyGroupedPatchResult.Success(request.groups.toList(), request.target)
+            }
+        }, { restarts++ }, {})
+        store.putInt("set_pause_capacity", 85)
+        store.putString("charging_switch", "example")
+        assertTrue(store.applyDraft() is ApplyGroupedPatchResult.Partial)
+        assertEquals(0, restarts)
+        assertTrue(store.applyDraft() is ApplyGroupedPatchResult.Success)
+        assertEquals(1, restarts)
+        assertEquals(2, attempts)
+    }
+
     private fun testStore(groupedConfig: GroupedConfigRead = groupedConfig()): TestConfigDataStore {
         val appliedRequests = mutableListOf<ApplyGroupedPatchRequest>()
         val store = ConfigDataStore(

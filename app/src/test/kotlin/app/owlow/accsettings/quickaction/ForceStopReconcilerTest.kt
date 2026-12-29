@@ -13,6 +13,22 @@ class ForceStopReconcilerTest {
     private val bootTimestampMs = 0L
 
     @Test
+    fun fractionalReadingsDoNotCrossThresholdsEarly() {
+        val pause = ForceStopState(active = true, condition = "60%", startedAt = now)
+        assertTrue(ForceStopReconciler.reconcile(pause, null, "60.5", 0, now).active)
+        assertFalse(ForceStopReconciler.reconcile(pause, null, "60.0", 0, now).active)
+        val charge = pause.copy(mode = ChargingControlMode.CHARGE_TO, condition = "85%")
+        assertTrue(ForceStopReconciler.reconcile(charge, null, "84.9", 0, now).active)
+        assertEquals(85, ForceStopReconciler.reconcile(charge, null, "85.0", 0, now).reachedTarget)
+    }
+
+    @Test
+    fun legacyResumeNowIsCleared() {
+        val state = ForceStopState(active = true, mode = ChargingControlMode.CHARGE_TO, startedAt = now)
+        assertFalse(ForceStopReconciler.reconcile(state, "charging", "60", bootTimestampMs, now).active)
+    }
+
+    @Test
     fun inactiveState_returnsAsIs() {
         val state = ForceStopState(active = false)
         val result = ForceStopReconciler.reconcile(state, "not_charging", null, bootTimestampMs, now)

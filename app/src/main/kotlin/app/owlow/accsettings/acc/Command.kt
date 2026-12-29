@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import java.util.*
 
 object Command {
+    const val PAUSE_COMMAND_KEY = "run_cmd_on_pause"
     private const val TAG = "Command"
     private const val APP_PKG = "app.owlow.accsettings"
 
@@ -125,7 +126,13 @@ object Command {
         val accPath = withContext(Dispatchers.IO) {
             requireAccExecutable { path -> execTest(path) }
         }
-        val assignments = args.chunked(2).joinToString(" ") { (prop, value) -> "$prop=$value" }
+        val assignments = args.chunked(2).joinToString(" ") { (prop, value) ->
+            require(prop.matches(Regex("[a-zA-Z_][a-zA-Z_0-9]*")))
+            // Keep a multi-word hook in one literal argument to ACC.
+            val literal = if (value.matches(Regex("[-a-zA-Z0-9_./:%]*"))) value
+                else "'" + value.replace("'", "'\\''") + "'"
+            "$prop=$literal"
+        }
         exec("$accPath --set $assignments")
     }
 
@@ -174,17 +181,18 @@ object Command {
             ?.takeIf { it.isNotBlank() }
     }
 
-    suspend fun getDefaultConfig(): Properties {
-        val properties = Properties()
-        @Suppress("BlockingMethodInNonBlockingContext")
-        properties.load(execAcc("set", "print-default").reader())
-        return properties
-    }
+    suspend fun getDefaultConfig(): Properties = readConfig("print-default")
 
-    suspend fun getCurrentConfig(): Properties {
+    suspend fun getCurrentConfig(): Properties = readConfig("print")
+
+    private suspend fun readConfig(option: String): Properties {
         val properties = Properties()
         @Suppress("BlockingMethodInNonBlockingContext")
-        properties.load(execAcc("set", "print").reader())
+        properties.load(execAcc("set", option).reader())
+        // ACC wraps even an empty pause command in double quotes. Properties keeps them.
+        properties.getProperty(PAUSE_COMMAND_KEY)?.let { command ->
+            properties.setProperty(PAUSE_COMMAND_KEY, command.removeSurrounding("\""))
+        }
         return properties
     }
 

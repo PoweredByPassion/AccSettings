@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application
         android:name=".AccSettingApplication"
         android:enableOnBackInvokedCallback="true"
@@ -30,6 +31,7 @@
             android:name=".QuickActionActivity"
             android:exported="true"
             android:theme="@style/Theme.AccSettings.Transparent" />
+        <receiver android:name=".ChargeLimitReceiver" android:exported="false" />
         <receiver
             android:name=".QuickActionReceiver"
             android:exported="false" />

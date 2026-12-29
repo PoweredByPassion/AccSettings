@@ -94,6 +94,17 @@
     <string name="idle_apps">Idle apps</string>
     <string name="battery_status_override">Battery status override</string>
     <string name="statistics">Statistics</string>
+    <string name="stats_group_title">Battery statistics</string>
+    <string name="stats_group_summary">Each reset clears Android battery usage history. ACC can pause for high temperature as well as the charge limit.</string>
+    <string name="reset_on_plug">Reset on plug-in</string>
+    <string name="notify_limit">Charge limit reminder</string>
+    <string name="notify_limit_hint">Notify when the percentage limit or a temporary charge target is reached. Uses the ACC pause command.</string>
+    <string name="notify_unsupported">This ACC version does not expose a pause command.</string>
+    <string name="notify_hook_busy">A custom pause command is in use. It will be preserved.</string>
+    <string name="notify_percent_only">Set a percentage limit to enable reminders.</string>
+    <string name="notify_denied">Allow notifications in Android settings to enable reminders.</string>
+    <string name="limit_reached">Charge limit reached</string>
+    <string name="limit_level">Battery at %1$d%%</string>
     <string name="reset_on_pause">Reset on pause</string>
     <string name="reset_on_unplug">Reset on unplug</string>
     <string name="miscellaneous">Miscellaneous</string>
@@ -156,6 +167,7 @@
     <string name="draft_changes_ready">Draft changes ready</string>
     <string name="discard">Discard</string>
     <string name="apply_changes">Apply Changes</string>
+    <string name="config_apply_partial">Could not save %1$s. Review pending edits and apply again.</string>
     <string name="config_apply_success">Changes applied successfully</string>
     <string name="config_apply_verification_mismatch">Applied values did not fully match the device readback.</string>
     <string name="config_apply_stale_base">Configuration changed on device. Refresh and try again.</string>

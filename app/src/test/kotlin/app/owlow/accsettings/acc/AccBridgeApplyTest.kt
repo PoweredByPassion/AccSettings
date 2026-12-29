@@ -108,6 +108,35 @@ class AccBridgeApplyTest {
     }
 
     @Test
+    fun editingAnAutomationFieldNeverRewritesAnUnchangedPauseCommand() = runBlocking {
+        val base = groupedConfig()
+        base.current.setProperty("run_cmd_on_pause", "custom-script")
+        val target = base.copy(current = Properties().apply {
+            putAll(base.current)
+            setProperty("apply_on_boot", "example")
+            setProperty("reset_batt_stats_on_pause", "true")
+        })
+        val writes = mutableMapOf<PatchGroup, Set<String>>()
+        val bridge = AccBridge(
+            capabilityProbe = { capability() },
+            versionReader = { 0 to null },
+            daemonReader = { false },
+            currentConfigReader = { base.current },
+            defaultConfigReader = { base.defaults },
+            latestGroupedConfigReader = { base },
+            groupedPatchWriter = { group, patch ->
+                writes[group] = patch.current.stringPropertyNames()
+                GroupApplyWriteResult.Success
+            },
+            verificationGroupedConfigReader = { target }
+        )
+        bridge.applyGroupedPatch(ApplyGroupedPatchRequest(base, target,
+            setOf(PatchGroup.RUNTIME_HOOKS, PatchGroup.STATS_RESET)))
+        assertEquals(setOf("apply_on_boot"), writes[PatchGroup.RUNTIME_HOOKS])
+        assertEquals(setOf("reset_batt_stats_on_pause"), writes[PatchGroup.STATS_RESET])
+    }
+
+    @Test
     fun full_apply_success_returns_verified_result() = runBlocking {
         val writes = mutableListOf<PatchGroup>()
         val target = groupedConfig(

@@ -18,6 +18,7 @@ import app.owlow.accsettings.acc.GroupedConfigRead
 import app.owlow.accsettings.acc.PatchGroup
 import app.owlow.accsettings.acc.TemperatureConfig
 import app.owlow.accsettings.acc.resolveGroups
+import app.owlow.accsettings.acc.changedProperties
 import kotlinx.coroutines.runBlocking
 import java.util.Properties
 
@@ -48,7 +49,6 @@ open class ConfigDataStore internal constructor(
     private var draftState: AccDraftState? = null
     private val configCache = mutableMapOf<String, String>()
     private val protectedGroupRebuilds = mutableSetOf<PatchGroup>()
-    private val pendingSideEffects = linkedSetOf<PendingSideEffect>()
 
     init {
         initialGroupedConfig?.let {
@@ -113,10 +113,6 @@ open class ConfigDataStore internal constructor(
         val canonicalKey = canonicalKey(key)
         updateProperty(canonicalKey, value.orEmpty())
         onConfigChangeListener?.onConfigChanged(key)
-        when (canonicalKey) {
-            chargingSwitchKey() -> pendingSideEffects += PendingSideEffect.RESTART_DAEMON
-            currentWorkaroundKey() -> pendingSideEffects += PendingSideEffect.REINITIALIZE
-        }
     }
 
     override fun getString(key: String, defValue: String?): String? {
@@ -144,16 +140,16 @@ open class ConfigDataStore internal constructor(
         }
         draftState = when (result) {
             is ApplyGroupedPatchResult.Success -> initializeDraftState(result.verifiedConfig)
-            is ApplyGroupedPatchResult.Partial -> state.copy(
-                current = result.verifiedConfig,
-                status = DraftStatus.PARTIALLY_APPLIED
-            )
-            is ApplyGroupedPatchResult.VerificationMismatch,
+            is ApplyGroupedPatchResult.Partial ->
+                state.retryAgainst(result.verifiedConfig, DraftStatus.PARTIALLY_APPLIED)
+            is ApplyGroupedPatchResult.VerificationMismatch ->
+                state.retryAgainst(result.verifiedConfig, DraftStatus.APPLY_FAILED)
             is ApplyGroupedPatchResult.ValidationFailed,
             ApplyGroupedPatchResult.StaleBaseConfig -> state.copy(status = DraftStatus.APPLY_FAILED)
         }
-        if (result is ApplyGroupedPatchResult.Success || result is ApplyGroupedPatchResult.Partial) {
-            triggerPendingSideEffects()
+        val verified = requireNotNull(draftState).current
+        if (verified !== state.current) {
+            triggerPendingSideEffects(state, verified)
         }
         protectedGroupRebuilds.clear()
         rebuildCache()
@@ -165,7 +161,6 @@ open class ConfigDataStore internal constructor(
         val state = requireNotNull(draftState)
         draftState = initializeDraftState(state.current)
         protectedGroupRebuilds.clear()
-        pendingSideEffects.clear()
         rebuildCache()
     }
 
@@ -323,19 +318,30 @@ open class ConfigDataStore internal constructor(
         rebuildCache()
     }
 
-    private fun triggerPendingSideEffects() {
-        if (pendingSideEffects.isEmpty()) {
-            return
+    /** Preserve only edits made by the user. ACC may also have adjusted unrelated fields. */
+    private fun AccDraftState.retryAgainst(verified: GroupedConfigRead, status: DraftStatus): AccDraftState {
+        val properties = Properties().apply { putAll(verified.current) }
+        draft.changedProperties(current).values.flatten().forEach { key ->
+            properties.setProperty(key, draft.current.getProperty(key))
         }
-        val effects = pendingSideEffects.toList()
-        pendingSideEffects.clear()
+        var next = copy(current = verified, baseCurrent = verified, draft = verified.copy(current = properties))
+        if (draft.currentCapacity != current.currentCapacity) {
+            draft.currentCapacity?.let { next = next.updateCapacity(it) }
+        }
+        if (draft.currentTemperature != current.currentTemperature) {
+            draft.currentTemperature?.let { next = next.updateTemperature(it) }
+        }
+        return next.copy(status = status)
+    }
+
+    private fun triggerPendingSideEffects(state: AccDraftState, verified: GroupedConfigRead) {
+        fun applied(key: String): Boolean {
+            val actual = verified.current.getProperty(key)
+            return actual != state.current.current.getProperty(key) && actual == state.draft.current.getProperty(key)
+        }
         runBlocking {
-            effects.forEach { effect ->
-                when (effect) {
-                    PendingSideEffect.RESTART_DAEMON -> daemonRestartAction()
-                    PendingSideEffect.REINITIALIZE -> reinitializeAction()
-                }
-            }
+            if (applied(chargingSwitchKey())) daemonRestartAction()
+            if (applied(currentWorkaroundKey())) reinitializeAction()
         }
     }
 
@@ -347,19 +353,8 @@ open class ConfigDataStore internal constructor(
         if (current.currentTemperature != draft.currentTemperature) {
             groups += PatchGroup.TEMPERATURE
         }
-        draft.current.stringPropertyNames()
-            .filterNot(::isStructuredThresholdKey)
-            .filter { current.current.getProperty(it) != draft.current.getProperty(it) }
-            .forEach { key -> groups += inferGroup(key) }
+        groups += draft.changedProperties(current).keys
         return groups.toList()
-    }
-
-    private fun inferGroup(key: String): PatchGroup = when {
-        key.contains("cooldown") -> PatchGroup.COOLDOWN
-        key.contains("charging_switch") || key.contains("batt_idle") -> PatchGroup.CHARGING_CONTROL
-        key.contains("charging_current") || key.contains("charging_voltage") -> PatchGroup.CURRENT_VOLTAGE
-        key.contains("reset_batt_stats") -> PatchGroup.STATS_RESET
-        else -> PatchGroup.RUNTIME_HOOKS
     }
 
     private fun shutdownCapacityKey(): String = "set_shutdown_capacity"
@@ -380,20 +375,6 @@ open class ConfigDataStore internal constructor(
         "set_max_charging_voltage" -> "max_charging_voltage"
         else -> key
     }
-
-    private fun isStructuredThresholdKey(key: String): Boolean = key in setOf(
-        "capacity",
-        "temperature",
-        "shutdown_capacity",
-        "cooldown_capacity",
-        "resume_capacity",
-        "pause_capacity",
-        "capacity_mask",
-        "cooldown_temp",
-        "resume_temp",
-        "max_temp",
-        "shutdown_temp"
-    )
 
     companion object {
         const val TAG = "ConfigDataStore"
@@ -434,13 +415,17 @@ open class ConfigDataStore internal constructor(
                             )
                         }
                         PatchGroup.TEMPERATURE -> target.currentTemperature?.let {
-                            Command.setConfig("ct", it.cooldown.toString())
                             val resumeTempStr = if (it.resumeTempByCooldown) "${it.resume}r" else it.resume.toString()
-                            Command.setConfig("rt", resumeTempStr)
-                            Command.setConfig("mt", it.pause.toString())
-                            Command.setConfig("st", it.shutdown.toString())
+                            Command.setConfig(
+                                "ct", it.cooldown.toString(), "rt", resumeTempStr,
+                                "mt", it.pause.toString(), "st", it.shutdown.toString()
+                            )
                         }
-                        else -> writePropertyGroup(group, target.current)
+                        else -> {
+                            val args = target.current.stringPropertyNames().sorted()
+                                .flatMap { listOf(it, target.current.getProperty(it)) }
+                            if (args.isNotEmpty()) Command.setConfig(args.first(), *args.drop(1).toTypedArray())
+                        }
                     }
                     GroupApplyWriteResult.Success
                 } catch (e: Exception) {
@@ -450,50 +435,12 @@ open class ConfigDataStore internal constructor(
             verificationGroupedConfigReader = { readGroupedConfigDirect() }
         )
 
-        suspend fun writePropertyGroup(group: PatchGroup, properties: Properties) {
-            properties.stringPropertyNames()
-                .filter { key -> when (group) {
-                    PatchGroup.COOLDOWN -> key.contains("cooldown") &&
-                        key !in setOf("temperature", "cooldown_capacity", "cooldown_temp")
-                    PatchGroup.CHARGING_CONTROL -> key.contains("charging_switch") || key.contains("batt_idle")
-                    PatchGroup.CURRENT_VOLTAGE -> key.contains("charging_current") || key.contains("charging_voltage")
-                    PatchGroup.STATS_RESET -> key.contains("reset_batt_stats")
-                    PatchGroup.RUNTIME_HOOKS -> key !in setOf(
-                        "capacity",
-                        "temperature",
-                        "shutdown_capacity",
-                        "cooldown_capacity",
-                        "resume_capacity",
-                        "pause_capacity",
-                        "capacity_mask",
-                        "cooldown_temp",
-                        "resume_temp",
-                        "max_temp",
-                        "shutdown_temp"
-                    ) &&
-                        !key.contains("cooldown") &&
-                        !key.contains("charging_switch") &&
-                        !key.contains("batt_idle") &&
-                        !key.contains("charging_current") &&
-                        !key.contains("charging_voltage") &&
-                        !key.contains("reset_batt_stats")
-                    PatchGroup.CAPACITY,
-                    PatchGroup.TEMPERATURE -> false
-                } }
-                .forEach { key ->
-                    Command.setConfig(key, properties.getProperty(key))
-                }
-        }
     }
 
     private fun logVerbose(message: String) {
         runCatching { Log.v(TAG, message) }
     }
 
-    private enum class PendingSideEffect {
-        RESTART_DAEMON,
-        REINITIALIZE
-    }
 }
 
 private fun GroupedConfigRead.withProperty(key: String, value: String): GroupedConfigRead {

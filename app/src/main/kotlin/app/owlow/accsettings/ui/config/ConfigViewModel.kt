@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.AP
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.lifecycle.viewModelScope
+import app.owlow.accsettings.ChargeLimitReceiver
 import app.owlow.accsettings.R
 import app.owlow.accsettings.acc.AccDraftState
 import app.owlow.accsettings.acc.ApplyGroupedPatchResult
@@ -14,6 +15,7 @@ import app.owlow.accsettings.acc.CapacityConfig
 import app.owlow.accsettings.acc.ConfigGroupMode
 import app.owlow.accsettings.acc.DraftStatus
 import app.owlow.accsettings.acc.GroupedConfigRead
+import app.owlow.accsettings.acc.PatchGroup
 import app.owlow.accsettings.acc.TemperatureConfig
 import app.owlow.accsettings.data.ConfigDataStore
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +24,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Properties
 
@@ -51,7 +55,12 @@ private val INT_FIELD_KEYS = setOf(
     "amp_factor",
     "volt_factor"
 )
-private val TOGGLE_FIELD_KEYS = setOf(
+private val RESET_FIELDS = mapOf(
+    "reset_batt_stats_on_pause" to R.string.reset_on_pause,
+    "reset_batt_stats_on_unplug" to R.string.reset_on_unplug,
+    "reset_batt_stats_on_plug" to R.string.reset_on_plug
+)
+private val TOGGLE_FIELD_KEYS = RESET_FIELDS.keys + setOf(
     CURRENT_WORKAROUND_KEY,
     CAPACITY_MASK_KEY,
     "allow_idle_above_pcap",
@@ -79,6 +88,7 @@ interface ConfigRepository {
 class ConfigViewModel(
     private val configRepository: ConfigRepository
 ) : ViewModel() {
+    private val edits = Mutex()
     private val _uiState = MutableStateFlow(ConfigUiState())
     val uiState: StateFlow<ConfigUiState> = _uiState.asStateFlow()
 
@@ -102,18 +112,20 @@ class ConfigViewModel(
     }
 
     private fun publishSnapshot(block: suspend () -> ConfigDraftSnapshot): Job = viewModelScope.launch {
-        _uiState.value = _uiState.value.copy(isLoading = true, applyFeedback = null)
-        _uiState.value = runCatching { block().toUiState() }.getOrElse { error ->
-            ConfigUiState(
-                isLoading = false,
-                groups = emptyList(),
-                hasPendingChanges = false,
-                isApplying = false,
-                applyFeedback = ConfigFeedback(
-                    message = error.localizedMessage ?: "Failed to load config",
-                    isError = true
+        edits.withLock {
+            _uiState.value = _uiState.value.copy(isLoading = true, applyFeedback = null)
+            _uiState.value = runCatching { block().toUiState() }.getOrElse { error ->
+                ConfigUiState(
+                    isLoading = false,
+                    groups = emptyList(),
+                    hasPendingChanges = false,
+                    isApplying = false,
+                    applyFeedback = ConfigFeedback(
+                        message = error.localizedMessage ?: "Failed to load config",
+                        isError = true
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -142,6 +154,12 @@ private class LiveConfigRepository(
 
     override suspend fun updateField(key: String, value: String): ConfigDraftSnapshot = withContext(Dispatchers.IO) {
         when (key) {
+            ChargeLimitReceiver.FIELD -> {
+                val hook = configStore.currentDraftState().draft.current.getProperty(ChargeLimitReceiver.KEY)
+                if (hook == "" || hook == ChargeLimitReceiver.HOOK) {
+                    configStore.putString(ChargeLimitReceiver.KEY, if (value.toBoolean()) ChargeLimitReceiver.HOOK else "")
+                }
+            }
             in INT_FIELD_KEYS -> {
                 // Reject non-numeric input on numeric fields instead of silently coercing it to 0.
                 val intValue = value.toIntOrNull()
@@ -173,7 +191,10 @@ private class LiveConfigRepository(
                 isError = true
             )
             is ApplyGroupedPatchResult.Partial -> ConfigFeedback(
-                message = result.failedGroups.values.joinToString(),
+                message = context.getString(
+                    R.string.config_apply_partial,
+                    result.failedGroups.keys.joinToString { context.getString(it.titleRes()) }
+                ),
                 isError = true
             )
             is ApplyGroupedPatchResult.VerificationMismatch -> ConfigFeedback(
@@ -191,6 +212,15 @@ private class LiveConfigRepository(
         }
         configStore.currentDraftState().toSnapshot(applyFeedback = feedback)
     }
+}
+
+private fun PatchGroup.titleRes(): Int = when (this) {
+    PatchGroup.CAPACITY -> R.string.config_group_charge_thresholds_title
+    PatchGroup.TEMPERATURE -> R.string.config_group_temperature_title
+    PatchGroup.COOLDOWN, PatchGroup.CURRENT_VOLTAGE -> R.string.config_group_current_voltage_title
+    PatchGroup.CHARGING_CONTROL -> R.string.config_group_charging_behavior_title
+    PatchGroup.RUNTIME_HOOKS -> R.string.config_group_automation_title
+    PatchGroup.STATS_RESET -> R.string.stats_group_title
 }
 
 private fun AccDraftState.toSnapshot(applyFeedback: ConfigFeedback? = null): ConfigDraftSnapshot = ConfigDraftSnapshot(
@@ -230,6 +260,13 @@ internal fun GroupedConfigRead.toConfigGroups(): List<ConfigGroupUiModel> = list
         fields = currentVoltageFields()
     ),
     ConfigGroupUiModel(
+        titleRes = R.string.stats_group_title,
+        summaryRes = R.string.stats_group_summary,
+        fields = RESET_FIELDS.mapNotNull { (key, label) ->
+            current.getProperty(key)?.let { toggleField(key, label, it) }
+        }
+    ),
+    ConfigGroupUiModel(
         titleRes = R.string.config_group_automation_title,
         summaryRes = R.string.config_group_automation_summary,
         fields = automationFields()
@@ -239,7 +276,7 @@ internal fun GroupedConfigRead.toConfigGroups(): List<ConfigGroupUiModel> = list
         summaryRes = R.string.config_group_advanced_summary,
         fields = advancedFields()
     )
-)
+).filter { it.fields.isNotEmpty() }
 
 private fun Properties.readTemplateValue(key: String, defaults: Properties): String =
     getProperty(key) ?: defaults.getProperty(key).orEmpty()
@@ -451,12 +488,13 @@ private fun GroupedConfigRead.automationFields(): List<ConfigFieldUiModel> = lis
         value = current.readTemplateValue("idle_apps", defaults),
         helperTextRes = R.string.hint_idle_apps
     ),
+    limitNotificationField(),
     textField(
-        key = "run_cmd_on_pause",
+        key = ChargeLimitReceiver.KEY,
         labelRes = R.string.run_on_pause,
-        value = current.readTemplateValue("run_cmd_on_pause", defaults),
+        value = current.readTemplateValue(ChargeLimitReceiver.KEY, defaults),
         helperTextRes = R.string.hint_run_on_pause
-    ),
+    ).copy(enabled = current.getProperty(ChargeLimitReceiver.KEY) != ChargeLimitReceiver.HOOK),
     textField(
         key = "batt_status_override",
         labelRes = R.string.battery_status_override,
@@ -464,6 +502,19 @@ private fun GroupedConfigRead.automationFields(): List<ConfigFieldUiModel> = lis
         helperTextRes = R.string.hint_batt_status_override
     )
 )
+
+private fun GroupedConfigRead.limitNotificationField(): ConfigFieldUiModel {
+    val hook = current.getProperty(ChargeLimitReceiver.KEY)
+    val active = hook == ChargeLimitReceiver.HOOK
+    val hint = when {
+        hook == null -> R.string.notify_unsupported
+        !active && hook.isNotEmpty() -> R.string.notify_hook_busy
+        !active && currentCapacity?.pause !in 1..100 -> R.string.notify_percent_only
+        else -> R.string.notify_limit_hint
+    }
+    return toggleField(ChargeLimitReceiver.FIELD, R.string.notify_limit, active.toString(), hint)
+        .copy(enabled = hint == R.string.notify_limit_hint)
+}
 
 private fun GroupedConfigRead.advancedFields(): List<ConfigFieldUiModel> = listOf(
     toggleField(

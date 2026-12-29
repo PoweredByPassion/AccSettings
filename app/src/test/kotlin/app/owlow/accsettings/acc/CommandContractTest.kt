@@ -1,9 +1,12 @@
 package app.owlow.accsettings.acc
 
+import app.owlow.accsettings.ChargeLimitReceiver
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -38,11 +41,20 @@ class CommandContractTest {
         }
     }
 
+    @After
+    fun tearDown() = Command.resetForTesting()
+
     @Test
     fun setConfig_uses_set_without_double_dash() = runBlocking {
         Command.setConfig("sc", "10")
         assertEquals(listOf("/dev/acca --set sc=10"), captured)
         assertFalse(captured.single().contains("--sc="))
+    }
+
+    @Test
+    fun multiWordHookIsOneAssignment() = runBlocking {
+        Command.setConfig("run_cmd_on_pause", "am broadcast --user 0")
+        assertEquals(listOf("/dev/acca --set run_cmd_on_pause='am broadcast --user 0'"), captured)
     }
 
     @Test
@@ -58,6 +70,34 @@ class CommandContractTest {
     fun getCurrentConfig_uses_print() = runBlocking {
         Command.getCurrentConfig()
         assertEquals(listOf("/dev/acca --set --print"), captured)
+    }
+
+    @Test
+    fun quotedPauseCommandRoundTripsThroughReminderCheck() = runBlocking {
+        Command.execOverride = { "pause_capacity=45\nrun_cmd_on_pause=\"${ChargeLimitReceiver.HOOK}\"" }
+        val config = Command.getCurrentConfig()
+        assertEquals(ChargeLimitReceiver.HOOK, config.getProperty(ChargeLimitReceiver.KEY))
+        assertTrue(ChargeLimitReceiver.shouldNotify(config, 0, 45))
+    }
+
+    @Test
+    fun emptyPauseCommandIsDistinctFromUnsupportedSetting() = runBlocking {
+        Command.execOverride = { "run_cmd_on_pause=\"\"" }
+        assertEquals("", Command.getCurrentConfig().getProperty(ChargeLimitReceiver.KEY))
+        assertEquals("", Command.getDefaultConfig().getProperty(ChargeLimitReceiver.KEY))
+        Command.execOverride = { "pause_capacity=45" }
+        assertNull(Command.getCurrentConfig().getProperty(ChargeLimitReceiver.KEY))
+    }
+
+    @Test
+    fun onlyOuterPauseCommandQuotesAreRemoved() = runBlocking {
+        val custom = "echo \"battery full\""
+        for (value in listOf(custom, "\"$custom\"")) {
+            Command.execOverride = { "run_cmd_on_pause=$value\nother=\"unchanged\"" }
+            val config = Command.getCurrentConfig()
+            assertEquals(custom, config.getProperty(ChargeLimitReceiver.KEY))
+            assertEquals("\"unchanged\"", config.getProperty("other"))
+        }
     }
 
     @Test

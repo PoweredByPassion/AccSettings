@@ -80,8 +80,15 @@ class AccBridge(
             val appliedGroups = mutableListOf<PatchGroup>()
             val failedGroups = linkedMapOf<PatchGroup, String>()
 
+            val changes = request.target.changedProperties(latest)
             for (group in request.groups.sortedBy { it.ordinal }) {
-                when (val result = groupedPatchWriter(group, request.target)) {
+                // Keep typed thresholds intact and send only edited properties to ACC.
+                val properties = Properties()
+                changes[group].orEmpty().forEach { key ->
+                    properties.setProperty(key, request.target.current.getProperty(key))
+                }
+                val patch = request.target.copy(current = properties)
+                when (val result = groupedPatchWriter(group, patch)) {
                     GroupApplyWriteResult.Success -> appliedGroups += group
                     is GroupApplyWriteResult.Failure -> failedGroups[group] = result.message
                 }
