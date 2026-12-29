@@ -23,7 +23,8 @@ object ForceStopReconciler {
         val mode: ChargingControlMode,
         val condition: String?,
         val startedAt: Long?,
-        val recovered: Boolean
+        val recovered: Boolean,
+        val reachedTarget: Int? = null
     )
 
     fun reconcile(
@@ -42,20 +43,27 @@ object ForceStopReconciler {
         if (current.startedAt != null && current.startedAt < bootTimestampMs) {
             return current.toResult(recovered = true)
         }
-        if (isRecovered(current, chargingStatus, level, elapsed)) {
-            return current.toResult(recovered = true)
+        // Android reports levels such as "85.0". Keep fractional values for threshold comparisons.
+        val percent = level?.trim()?.toDoubleOrNull()?.takeIf { it in 0.0..100.0 }
+        val target = when (current.mode) {
+            ChargingControlMode.CHARGE_TO -> current.condition?.takeIf { it.endsWith("%") }
+                ?.removeSuffix("%")?.toIntOrNull()
+            ChargingControlMode.FORCE_FULL -> current.condition?.toIntOrNull()
+            ChargingControlMode.STOP -> null
         }
-        return current.toResult(recovered = false)
+        if (target != null && target in 1..100 && percent != null && percent >= target) {
+            return current.toResult(recovered = true).copy(reachedTarget = target)
+        }
+        return current.toResult(recovered = isRecovered(current, chargingStatus, percent, elapsed))
     }
 
     private fun isRecovered(
         current: ForceStopState,
         chargingStatus: String?,
-        level: String?,
+        percent: Double?,
         elapsed: Long
     ): Boolean {
         val charging = chargingStatus?.trim()?.equals("charging", ignoreCase = true) == true
-        val levelInt = level?.trim()?.toIntOrNull()
         return when (current.mode) {
             ChargingControlMode.STOP -> {
                 val durationSeconds = when (current.condition) {
@@ -73,38 +81,22 @@ object ForceStopReconciler {
                 when {
                     charging && elapsed >= RECOVERY_GRACE_SECONDS -> true
                     durationSeconds != null && elapsed >= durationSeconds -> true
-                    capacityThreshold != null && levelInt != null && levelInt <= capacityThreshold -> true
+                    capacityThreshold != null && percent != null && percent <= capacityThreshold -> true
                     else -> false
                 }
             }
             ChargingControlMode.CHARGE_TO -> {
+                // Older versions persisted "resume now" as an unbounded task.
+                if (current.condition == null) return true
                 val durationSeconds = when (current.condition) {
                     "30m" -> 30 * 60L
                     "1h" -> 60 * 60L
                     else -> null
                 }
-                val targetLevel = when (current.condition) {
-                    "75%" -> 75
-                    "80%" -> 80
-                    "85%" -> 85
-                    "90%" -> 90
-                    "95%" -> 95
-                    else -> null
-                }
-                when {
-                    durationSeconds != null && elapsed >= durationSeconds -> true
-                    targetLevel != null && levelInt != null && levelInt >= targetLevel -> true
-                    else -> false
-                }
+                durationSeconds != null && elapsed >= durationSeconds
             }
-            ChargingControlMode.FORCE_FULL -> {
-                val targetLevel = current.condition?.toIntOrNull()
-                when {
-                    targetLevel != null && levelInt != null && levelInt >= targetLevel -> true
-                    !charging && chargingStatus != null && elapsed >= RECOVERY_GRACE_SECONDS -> true
-                    else -> false
-                }
-            }
+            ChargingControlMode.FORCE_FULL ->
+                !charging && chargingStatus != null && elapsed >= RECOVERY_GRACE_SECONDS
         }
     }
 

@@ -251,7 +251,8 @@ class OverviewViewModelTest {
         val repository = CountingOverviewRepository()
         val viewModel = OverviewViewModel(
             context = ApplicationProvider.getApplicationContext(),
-            overviewRepository = repository
+            overviewRepository = repository,
+            elapsedTimeMs = { testScheduler.currentTime }
         )
 
         viewModel.startAutoRefresh(intervalMs = 3_000L)

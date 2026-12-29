@@ -28,6 +28,7 @@ class OverviewViewModel(
     private val context: Context,
     private val overviewRepository: OverviewRepository,
     private val forceStopStore: ForceStopChargingStore = ForceStopChargingStore.from(context),
+    elapsedTimeMs: () -> Long = SystemClock::elapsedRealtime,
     /** Epoch-ms timestamp of the most recent boot; injected so reboot detection is testable. */
     private val bootTimestampMs: () -> Long = { System.currentTimeMillis() - SystemClock.elapsedRealtime() }
 ) : ViewModel() {
@@ -36,10 +37,13 @@ class OverviewViewModel(
     private val _uiState = MutableStateFlow(OverviewUiState())
     val uiState: StateFlow<OverviewUiState> = _uiState.asStateFlow()
 
-    private val coordinator: ChargingControlCoordinator = ChargingControlCoordinator(
+    private val coordinator = if (overviewRepository === LiveOverviewRepository) {
+        ChargingControlCoordinator.forContext(context)
+    } else ChargingControlCoordinator(
         repository = overviewRepository,
         store = forceStopStore,
         serviceController = ServiceControllerImpl(context),
+        elapsedTimeMs = elapsedTimeMs,
         bootTimestampMs = bootTimestampMs
     )
 
@@ -53,14 +57,14 @@ class OverviewViewModel(
     }
 
     fun refresh(): Job = viewModelScope.launch {
-        reloadStatus(showLoading = true)
+        reloadStatus(showLoading = true, force = true)
     }
 
     fun startService(): Job = viewModelScope.launch {
         // NOTE: no full-screen spinner on service start; keep the UI interactive while ACC starts.
         // A focused `daemonBusy` flag gives the daemon control busy feedback while the root command runs.
         _uiState.value = _uiState.value.copy(daemonBusy = true)
-        runCatching { overviewRepository.startService() }
+        runCatching { coordinator.changeDaemon(start = true, initial = true) }
             .onSuccess { status -> _uiState.value = status.toUiState(context).copy(daemonBusy = false, forceStop = _uiState.value.forceStop) }
             .onFailure { error ->
                 _uiState.value = _uiState.value.copy(
@@ -74,7 +78,7 @@ class OverviewViewModel(
     fun toggleDaemon(enabled: Boolean): Job = viewModelScope.launch {
         // NOTE: no full-screen spinner on daemon toggle; keep the UI interactive while ACC reacts.
         _uiState.value = _uiState.value.copy(daemonBusy = true)
-        runCatching { overviewRepository.setDaemonRunning(enabled) }
+        runCatching { coordinator.changeDaemon(enabled) }
             .onSuccess { status -> _uiState.value = status.toUiState(context).copy(daemonBusy = false, forceStop = _uiState.value.forceStop) }
             .onFailure { error ->
                 _uiState.value = _uiState.value.copy(
@@ -93,58 +97,28 @@ class OverviewViewModel(
         _uiState.value = _uiState.value.copy(showForceStopDialog = false)
     }
 
-    /** Enables force-stop charging (`acc -d`) with the chosen recovery [condition]. */
-    fun enableForceStopCharging(condition: String?): Job = viewModelScope.launch {
-        _uiState.value = _uiState.value.copy(daemonBusy = true, showForceStopDialog = false)
-        runCatching { coordinator.execute(QuickAction.Pause(condition)) }
-            .onSuccess { state ->
-                _uiState.value = _uiState.value.copy(daemonBusy = false, forceStop = state.toUi())
-            }
-            .onFailure { error ->
-                _uiState.value = _uiState.value.copy(isLoading = false, daemonBusy = false,
-                    warnings = _uiState.value.warnings + (error.localizedMessage ?: "Failed to force stop charging"))
-            }
-    }
+    fun enableForceStopCharging(condition: String?) = runAction(QuickAction.Pause(condition))
 
-    /** Resumes charging to a target condition (`acc -e`). */
-    fun resumeChargingTo(condition: String?): Job = viewModelScope.launch {
-        _uiState.value = _uiState.value.copy(daemonBusy = true, showChargeToDialog = false)
-        runCatching { coordinator.execute(QuickAction.ChargeTo(condition)) }
-            .onSuccess { state ->
-                _uiState.value = _uiState.value.copy(daemonBusy = false, forceStop = state.toUi())
-            }
-            .onFailure { error ->
-                _uiState.value = _uiState.value.copy(isLoading = false, daemonBusy = false,
-                    warnings = _uiState.value.warnings + (error.localizedMessage ?: "Failed to resume charging"))
-            }
-    }
+    fun resumeChargingTo(condition: String?) = runAction(QuickAction.ChargeTo(condition))
 
-    /** One-shot force-full charge (`acc -f <capacity>`). */
-    fun forceFullCharge(capacity: Int): Job = viewModelScope.launch {
-        _uiState.value = _uiState.value.copy(daemonBusy = true, showForceFullDialog = false)
-        runCatching { coordinator.execute(QuickAction.ForceFull(capacity)) }
-            .onSuccess { state ->
-                _uiState.value = _uiState.value.copy(daemonBusy = false, forceStop = state.toUi())
-            }
-            .onFailure { error ->
-                _uiState.value = _uiState.value.copy(isLoading = false, daemonBusy = false,
-                    warnings = _uiState.value.warnings + (error.localizedMessage ?: "Failed to force full charge"))
-            }
-    }
+    fun forceFullCharge(capacity: Int) = runAction(QuickAction.ForceFull(capacity))
 
-    /** Cancels whichever charging-control operation is active and restores regular charging. */
-    fun cancelForceStopCharging(): Job = viewModelScope.launch {
-        val active = _uiState.value.forceStop
-        if (!active.active) return@launch
-        _uiState.value = _uiState.value.copy(daemonBusy = true)
-        runCatching { coordinator.cancelAny() }
-            .onSuccess { state ->
-                _uiState.value = _uiState.value.copy(daemonBusy = false, forceStop = state.toUi())
-            }
-            .onFailure { error ->
-                _uiState.value = _uiState.value.copy(isLoading = false, daemonBusy = false,
-                    warnings = _uiState.value.warnings + (error.localizedMessage ?: "Failed to restore charging"))
-            }
+    fun cancelForceStopCharging() = runAction(QuickAction.Cancel)
+
+    private fun runAction(action: QuickAction): Job = viewModelScope.launch {
+        if (action == QuickAction.Cancel && !_uiState.value.forceStop.active) return@launch
+        _uiState.value = _uiState.value.copy(
+            daemonBusy = true, showForceStopDialog = false, showChargeToDialog = false, showForceFullDialog = false
+        )
+        val error = runCatching { coordinator.execute(action) }.exceptionOrNull()
+        val current = _uiState.value
+        _uiState.value = current.copy(
+            isLoading = false,
+            daemonBusy = false,
+            forceStop = coordinator.state.value.toUi(),
+            warnings = if (error == null) current.warnings
+                else current.warnings + (error.localizedMessage ?: "ACC command failed")
+        )
     }
 
     fun showChargeToDialog() {
@@ -181,13 +155,12 @@ class OverviewViewModel(
         autoRefreshJob = null
     }
 
-    private suspend fun reloadStatus(showLoading: Boolean) {
+    private suspend fun reloadStatus(showLoading: Boolean, force: Boolean = false) {
         if (showLoading) {
             _uiState.value = _uiState.value.copy(isLoading = true)
         }
-        val status = overviewRepository.loadStatus()
-        val now = System.currentTimeMillis()
-        val forceStop = coordinator.reconcile(status, now).toUi()
+        val (status, task) = coordinator.refresh(force)
+        val forceStop = task.toUi()
         _uiState.value = status.toUiState(context, daemonBusy = _uiState.value.daemonBusy)
             .copy(
                 forceStop = forceStop,

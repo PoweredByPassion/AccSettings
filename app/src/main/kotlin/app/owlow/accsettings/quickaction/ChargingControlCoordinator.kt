@@ -2,6 +2,7 @@ package app.owlow.accsettings.quickaction
 
 import android.content.Context
 import android.os.SystemClock
+import app.owlow.accsettings.acc.AccStatus
 import app.owlow.accsettings.acc.ChargingControlMode
 import app.owlow.accsettings.data.ForceStopChargingStore
 import app.owlow.accsettings.data.ForceStopState
@@ -28,21 +29,38 @@ class ChargingControlCoordinator(
     private val repository: OverviewRepository,
     private val store: ForceStopChargingStore,
     private val serviceController: ServiceController,
-    private val bootTimestampMs: () -> Long = { 0L }
+    private val bootTimestampMs: () -> Long = { 0L },
+    private val onTargetReached: (Int) -> Unit = {},
+    private val elapsedTimeMs: () -> Long = SystemClock::elapsedRealtime
 ) {
     private val _state = MutableStateFlow(store.load())
     val state: StateFlow<ForceStopState> = _state.asStateFlow()
 
-    /**
-     * Execute a quick action. Auto-cancels any active operation first.
-     *
-     * The whole read-check-write sequence is guarded by a process-level [Mutex] so that
-     * concurrent executions from different surfaces (each creates its own coordinator) cannot
-     * both see an inactive store and both start ACC commands. All instances share the same
-     * lock via [executionMutex].
-     */
+    data class Snapshot(val status: AccStatus?, val task: ForceStopState)
+    private var cached: Snapshot? = null
+    private var sampledAt = 0L
+
+    /** Read and reconcile under the same lock as task replacement. */
+    suspend fun refresh(force: Boolean = false): Snapshot = executionMutex.withLock {
+        val recent = cached
+        if (!force && recent != null && elapsedTimeMs() - sampledAt in 0L until SAMPLE_TTL_MS) {
+            return@withLock recent
+        }
+        val status = repository.loadStatus()
+        val task = reconcileLocked(status, System.currentTimeMillis())
+        sampledAt = elapsedTimeMs()
+        Snapshot(status, task).also { cached = it }
+    }
+
+    suspend fun changeDaemon(start: Boolean, initial: Boolean = false): AccStatus? =
+        executionMutex.withLock {
+            cached = null
+            if (initial) repository.startService() else repository.setDaemonRunning(start)
+        }
+
     suspend fun execute(action: QuickAction, sink: FeedbackSink? = null): ForceStopState =
         executionMutex.withLock {
+            cached = null
             when (action) {
                 is QuickAction.Pause -> runStart({ repository.setForceStopCharging(true, action.condition) }, ChargingControlMode.STOP, action.condition, sink)
                 is QuickAction.ChargeTo -> runStart({ repository.enableCharging(action.target) }, ChargingControlMode.CHARGE_TO, action.target, sink)
@@ -61,15 +79,21 @@ class ChargingControlCoordinator(
 
     /** Cancel body, to be called only while [executionMutex] is held. */
     private suspend fun cancelAnyLocked(sink: FeedbackSink?): ForceStopState {
+        cached = null
         val active = store.load()
         if (active.active) {
             repository.cancelChargeAction(active.mode)
         }
+        val cleared = clearTask()
+        sink?.show("Charging restored")
+        return cleared
+    }
+
+    private fun clearTask(): ForceStopState {
         val cleared = ForceStopState(active = false)
         store.clear()
         _state.value = cleared
         serviceController.stop()
-        sink?.show("Charging restored")
         return cleared
     }
 
@@ -84,6 +108,13 @@ class ChargingControlCoordinator(
             // Auto-cancel first. If cancelling the active op fails, do NOT start the new one —
             // two blocking acc commands must never fight for ACC's lock.
             repository.cancelChargeAction(current.mode)
+            clearTask()
+        }
+        if (mode == ChargingControlMode.CHARGE_TO && condition == null) {
+            // Cancelling an active task already restored the daemon.
+            if (!current.active) call()
+            sink?.show("Charging restored")
+            return store.load().also { _state.value = it }
         }
         call()
         val active = ForceStopState(
@@ -105,19 +136,22 @@ class ChargingControlCoordinator(
         return store.load()
     }
 
-    /** Reconcile the persisted state against fresh ACC status; returns the reconciled state. */
-    suspend fun reconcile(
-        status: app.owlow.accsettings.acc.AccStatus?,
-        now: Long = System.currentTimeMillis()
-    ): ForceStopState {
+    internal suspend fun reconcile(status: AccStatus?, now: Long): ForceStopState =
+        executionMutex.withLock {
+            cached = null
+            reconcileLocked(status, now)
+        }
+
+    private fun reconcileLocked(status: AccStatus?, now: Long): ForceStopState {
         val current = store.load()
-        val chargingStatus = status?.chargingInfo?.status
-        val level = status?.chargingInfo?.level
-        val result = ForceStopReconciler.reconcile(current, chargingStatus, level, bootTimestampMs(), now)
+        val info = status?.takeIf { it.lastError == null }?.chargingInfo
+        val chargingStatus = info?.status
+        val level = info?.level
+        val boot = bootTimestampMs()
+        val result = ForceStopReconciler.reconcile(current, chargingStatus, level, boot, now)
         if (result.recovered) {
-            store.clear()
-            _state.value = ForceStopState(active = false)
-            serviceController.stop()
+            clearTask()
+            result.reachedTarget?.let(onTargetReached)
         } else {
             _state.value = current
         }
@@ -125,20 +159,19 @@ class ChargingControlCoordinator(
     }
 
     companion object {
-        /**
-         * Process-level lock serializing charging-control mutations across ALL coordinator
-         * instances (each surface creates its own via [forContext], but they share this lock).
-         * Without it, two surfaces dispatching concurrently could both read an inactive store
-         * and both start ACC commands that fight for the daemon lock.
-         */
+        private const val SAMPLE_TTL_MS = 3_000L
         private val executionMutex = Mutex()
+        private var instance: ChargingControlCoordinator? = null
 
-        /** Standard surface wiring: live repository + SharedPreferences store + real service controller. */
-        fun forContext(context: Context) = ChargingControlCoordinator(
+        @Synchronized
+        fun forContext(context: Context): ChargingControlCoordinator =
+            instance ?: create(context.applicationContext).also { instance = it }
+
+        private fun create(context: Context) = ChargingControlCoordinator(
             repository = LiveOverviewRepository,
             store = ForceStopChargingStore.from(context.applicationContext),
             serviceController = ServiceControllerImpl(context.applicationContext),
-            bootTimestampMs = { System.currentTimeMillis() - SystemClock.elapsedRealtime() }
+            bootTimestampMs = { System.currentTimeMillis() - SystemClock.elapsedRealtime() },
         )
     }
 }

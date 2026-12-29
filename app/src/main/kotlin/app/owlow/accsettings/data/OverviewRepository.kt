@@ -18,32 +18,32 @@ object LiveOverviewRepository : OverviewRepository {
     override suspend fun loadStatus(): AccStatus? = AccStateManager.refreshStatus()
 
     override suspend fun startService(): AccStatus? {
-        AccStateManager.setDaemonRunning(true)
-        return AccStateManager.refreshStatus()
+        check(AccStateManager.setDaemonRunning(true)) { "ACC command failed" }
+        return AccStateManager.accStatus.value
     }
 
     override suspend fun setDaemonRunning(enabled: Boolean): AccStatus? {
-        AccStateManager.setDaemonRunning(enabled)
-        return AccStateManager.refreshStatus()
+        check(AccStateManager.setDaemonRunning(enabled)) { "ACC command failed" }
+        return AccStateManager.accStatus.value
     }
 
     override suspend fun setForceStopCharging(enabled: Boolean, condition: String?): AccStatus? {
-        AccStateManager.setForceStopCharging(enabled, condition)
-        return AccStateManager.refreshStatus()
+        check(AccStateManager.setForceStopCharging(enabled, condition)) { "ACC command failed" }
+        return AccStateManager.accStatus.value
     }
 
     override suspend fun enableCharging(condition: String?): AccStatus? {
-        AccStateManager.enableCharging(condition)
-        return AccStateManager.refreshStatus()
+        check(AccStateManager.enableCharging(condition)) { "ACC command failed" }
+        return AccStateManager.accStatus.value
     }
 
     override suspend fun forceFullCharge(capacity: Int): AccStatus? {
-        AccStateManager.forceFullCharge(capacity)
-        return AccStateManager.refreshStatus()
+        check(AccStateManager.forceFullCharge(capacity)) { "ACC command failed" }
+        return AccStateManager.accStatus.value
     }
 
     override suspend fun cancelChargeAction(mode: ChargingControlMode): AccStatus? {
-        AccStateManager.cancelChargeAction(mode)
-        return AccStateManager.refreshStatus()
+        check(AccStateManager.cancelChargeAction(mode)) { "ACC command failed" }
+        return AccStateManager.accStatus.value
     }
 }
