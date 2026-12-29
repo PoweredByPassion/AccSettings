@@ -70,7 +70,7 @@ class ChargeLimitReceiver : BroadcastReceiver() {
 
     companion object {
         const val FIELD = "notify_charge_limit"
-        const val KEY = "run_cmd_on_pause"
+        const val KEY = Command.PAUSE_COMMAND_KEY
         const val HOOK = "am broadcast --user 0 -n app.owlow.accsettings/.ChargeLimitReceiver"
         private const val TARGET = "target"
         private const val CHANNEL = "charge_limit"
